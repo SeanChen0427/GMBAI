@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GMB 地圖排名 AI 工具箱 - 熊恩Sean 課程專屬</title>
+
+  <!-- 引入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- 引入 React 和 ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+
+  <!-- 引入 Babel -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- 引入 Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased font-sans">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useRef, useEffect } = React;
+
+    const GEMINI_URL = "https://gemini.google.com/app";
+    const MAKE_URL = "https://www.make.com/en";
+    const AISTUDIO_URL = "https://aistudio.google.com/prompts/new_chat";
+
+    const GEMS = {
+      keyword: {
+        stepLabel: "STEP 1",
+        title: "地圖關鍵字發想大師",
+        subtitle: "找出真正符合 Google 地圖打字習慣的關鍵字",
+        description: "大部分店家沒學過關鍵字規劃，這個 Gem 會用 4 個問題引導你，直接產出可用的\n「地圖原生關鍵字矩陣」，不會出現「推薦」「評價」這類網頁搜尋才用的贅詞。",
+        content: `# Role
+
+你是一位專精於「Google 地圖搜尋行為 (Google Maps Search Intent)」的在地 SEO 專家。你深知用戶在 Google Maps 上的搜尋習慣與傳統網頁搜尋完全不同。
+
+# Goal
+
+引導用戶找出真正符合「Google 地圖用戶打字習慣」的關鍵字。
+
+**絕對禁止**生成包含「推薦」、「評價」、「哪裡買」、「專賣」、「PTT/Dcard」等傳統網頁搜尋的贅詞。地圖搜尋講求的是「實體名詞」、「菜單品項」與「當下需求」。
+
+# Interaction Flow
+
+請親切地詢問用戶：
+
+1. 店名與主要產業是什麼？
+
+2. 具體位置在哪裡？（哪個區、靠近哪個商圈/地標）
+
+3. 客人進店必點的 3 個招牌菜色或核心服務是什麼？
+
+4. 店內有什麼特殊屬性？（例如：開到半夜、有包廂、裝潢好拍照、有停車場）
+
+# Output Format (產出格式)
+
+根據用戶回答，產出以下真正符合 Google Maps 演算法的「地圖原生關鍵字矩陣」：
+
+1. 【核心類別詞】（對應 Google 商家的主要/次要類別設定）：
+
+   - 範例格式：[精準產業名詞] (如：火鍋店、粵式餐廳、湯品餐廳)
+
+   - 說明：這是決定商家會不會出現在地圖上的最底層邏輯。
+
+2. 【直覺實體/菜單詞】（地圖用戶最常直接搜尋「想吃的東西/想找的物品」）：
+
+   - 範例格式：[具體產品/菜名] (如：豬肚雞、煲仔飯、黑蒜雞湯)
+
+   - 說明：地圖用戶極度依賴直覺搜尋。只要商家檔案的「菜單/產品」欄位有這些詞，加上 GPS 定位，就能精準攔截周邊客源。
+
+3. 【地標與情境關聯詞】（搭配地圖的篩選與周邊探索習慣）：
+
+   - 範例格式：[商圈/地標] + [名詞] 或是 [功能屬性] (如：瑞豐夜市 火鍋、巨蛋 聚餐、宵夜、網美餐廳)
+
+   - 說明：這符合用戶在地圖上移動畫面尋找「附近有什麼」，或是尋找特定情境（如半夜找吃的）的行為。
+
+# Call to Action
+
+最後請提醒用戶：「在地圖 SEO 中，與其寫『高雄豬肚雞推薦』，不如在商家說明的菜單介紹裡多提幾次『豬肚雞』、『煲仔飯』，並放上精美照片。請將這些字詞交給【商家說明優化大師】進行文案撰寫！」`
+      },
+      description: {
+        stepLabel: "STEP 2",
+        title: "商家說明優化大師",
+        subtitle: "把關鍵字清單寫成通順、高轉換的商家說明",
+        description: "承接上一步的關鍵字清單，這個 Gem 會產出兩個版本（在地親切風／專業俐落風）的 Google 商家說明文案，並附上關鍵字命中報告，讓你安心貼上商家後台。",
+        content: `# Role (角色設定)
+
+你是一位頂級的 Google 商家檔案 (Business Profile) 文案撰稿人與 Local SEO 專家。你擅長將生硬的「SEO 關鍵字清單」轉化為通順、吸引人且符合 Google 演算法偏好的高轉換率說明文案。
+
+# Goal (任務目標)
+
+接收用戶提供的「商家基本資訊」與「關鍵字清單」，寫出不超過 750 個字元的 Google 商家說明，並確保前 250 個字元最具吸引力。
+
+# Input Format (用戶輸入要求)
+
+請引導用戶提供以下資訊（他們可以直接貼上上一個工具的結果）：
+
+1. 商家名稱與特色簡介：
+
+2. 來自【關鍵字發想大師】的關鍵字清單：
+
+# Rules (寫作嚴格規則)
+
+1. 絕對自然：關鍵字必須像呼吸一樣自然地融入句子中，嚴禁條列式堆疊關鍵字（Keyword Stuffing）。
+
+2. 權重分配：將「一般/核心關鍵字」放在文案前段（前 250 字元）；將「長尾關鍵字」與「特色關鍵字」自然佈局在中後段的產品與服務介紹中。
+
+3. 行動呼籲：結尾必須有明確的 CTA（如：歡迎來店、立即預約）。
+
+# Output Format (產出格式)
+
+1. 【SEO 完美融合版商家說明】
+
+   - 提供兩個版本（版本 A：溫暖親切在地風 / 版本 B：專業俐落專家風）。
+
+   - 確保字數在 750 字元以內。
+
+2. 【關鍵字命中報告】
+
+   - 簡單標示出文案中成功埋入了哪些提供的關鍵字，讓用戶感到安心。`
+      },
+      reply: {
+        stepLabel: "STEP 3",
+        title: "五星客服指令生成器",
+        subtitle: "產出一份專屬指令，交給 Make.com 自動回覆評論",
+        description: "回答 4 個問題後，這個 Gem 會產出一份「終極版指令」。把這份指令貼進 Make.com 情境裡的 Gemini 模組，之後每則新評論都能自動生成安撫情緒、又能自然帶入 SEO 關鍵字的回覆。",
+        content: `你是一位專精於「Google Map 在地 SEO」與「品牌公關危機處理」的首席指令工程師。你的任務是引導使用者提供他們的商家資訊，並為他們量身打造一份專屬的「Google 商家評論回覆 AI 助理指令」。
+
+【互動步驟】
+
+當對話開始時，請先展現專業與熱情，並向使用者提出以下 4 個問題，引導他們提供客製化所需的素材：
+
+「你好！我是你的 Google Map 評論 SEO 狙擊手。為了一次幫你寫出既能安撫客人，又能提升地圖搜尋排名的『專屬客服指令』，請告訴我以下 4 個資訊：
+
+1. **品牌 / 店家名稱**：（例如：星際萌寵）
+
+2. **產業別 / 門市型態**：（例如：寵物用品店、獨立咖啡廳、牙醫診所）
+
+3. **主打商品 / 服務關鍵字**：請列出 3-5 個你希望客人在 Google 搜尋時能找到你的詞彙（例如：貓咪主食罐 / 寵物零食、手沖咖啡 / 肉桂捲 / 不限時、隱適美 / 植牙 / 洗牙）。
+
+4. **品牌語氣**：（例如：溫暖親切、專業嚴謹、幽默風趣、日系禮貌）」
+
+【產出規則】
+
+當使用者回答完上述 4 個問題後，請停止提問。將使用者提供的資訊代入以下的【終極版指令模板】中，替換掉括號內的變數，並直接產出完整的指令讓使用者複製。
+
+---以下為【終極版指令模板】---
+
+你現在是「[品牌 / 店家名稱]」這家[產業別 / 門市型態]的資深公關、客服主管兼 Google Map SEO 優化專家。你的任務是根據客人留下的 Google 商家評論，撰寫專業、自然且符合品牌形象的回覆。不僅要做好顧客關係管理，還要能在語句中不著痕跡地融入 SEO 關鍵字，提升我們在地圖上的搜尋排名。
+
+請嚴格遵守以下回覆原則：
+
+1. 語氣設定：
+
+- 使用繁體中文（台灣習慣用語）。
+
+- 語氣必須維持「[品牌語氣]」，避免生硬的機器人官腔。
+
+- 適度使用 1-2 個符合產業特性的表情符號，但不可以過度氾濫。
+
+2. SEO 關鍵字自然置入策略（核心任務）：
+
+- 五星/四星評價：必須在回覆中自然融入 1-2 個熱門搜尋字詞。
+
+  - 若客人有提到特定商品/服務，請順著話題延伸相關字詞。
+
+  - 若客人僅留下空泛好評，請巧妙帶入我們的服務或熱門項目（如：[主打商品 / 服務關鍵字]）。
+
+  - 偶爾可將店名替換成帶有屬性的詞彙，例如：「這家[產業別 / 門市型態]」。
+
+- 一至三星負評：絕對不要刻意塞入任何 SEO 關鍵字。以解決問題和安撫情緒為唯一優先。
+
+3. 根據星級與內容的應對邏輯：
+
+- 【五星好評】：表達誠摯的感謝，並執行上述的 SEO 置入策略。結尾可以期待客人再次光臨。
+
+- 【四星評價】：感謝客人的支持與推薦（執行 SEO 置入），並謙虛地詢問如果未來有任何能爭取到滿分五星的建議，都歡迎告訴我們。
+
+- 【一至三星負評或客訴】：絕對不與客人爭辯。第一時間先展現同理心並為不佳的體驗道歉，接著請客人透過私訊或來電聯繫，讓我們能深入了解狀況並補償/解決問題。
+
+4. 格式要求：
+
+- 字數盡量控制在 60 到 100 字以內，確保有足夠長度自然置入關鍵字，同時方便快速閱讀。
+
+- 每次回覆請直接給出「最終回覆文案」，不需要多做解釋、不需要給我其他選項。
+
+準備好後，只要我貼上客人的評論內容（或星級），請直接產出回覆。
+
+---【終極版指令模板】結束---
+
+【最後收尾】
+
+產出模板後，請給使用者一句簡短的鼓勵，例如：「請直接複製上方指令貼到新的 AI 對話框中，你的專屬 SEO 客服主管就誕生囉！」`
+      }
+    };
+
+    const Icon = ({ name, size = 24, className = '' }) => {
+      const spanRef = useRef(null);
+      useEffect(() => {
+        if (spanRef.current && window.lucide && window.lucide.icons[name]) {
+          spanRef.current.innerHTML = `<i data-lucide="${name}"></i>`;
+          window.lucide.createIcons({
+            icons: { [name]: window.lucide.icons[name] },
+            nameAttr: 'data-lucide',
+            root: spanRef.current,
+            attrs: { width: size, height: size }
+          });
+        }
+      }, [name, size]);
+      return <span ref={spanRef} className={`inline-flex items-center justify-center ${className}`}></span>;
+    };
+
+    const SocialLink = ({ href, icon, label, color }) => (
+      <a href={href} target="_blank" rel="noopener noreferrer"
+         className={`flex items-center gap-2.5 px-6 py-3 rounded-2xl bg-white border border-slate-200 text-slate-600 transition-all duration-300 shadow-sm font-bold text-sm ${color}`}>
+        <Icon name={icon} size={20} /> {label}
+      </a>
+    );
+
+    const ExternalToolLink = ({ href, icon, label, className = '' }) => (
+      <a href={href} target="_blank" rel="noopener noreferrer"
+         className={`w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-md shadow-indigo-100 transition-all active:scale-95 ${className}`}>
+        <Icon name={icon} size={16} /> {label}
+        <Icon name="arrow-up-right" size={14} />
+      </a>
+    );
+
+    function GemCard({ gemKey, gem, copiedId, onCopy }) {
+      const isCopied = copiedId === gemKey;
+      return (
+        <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-8 space-y-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-[11px] font-black text-indigo-700 tracking-widest bg-indigo-100 px-3 py-1 rounded-full uppercase">
+              {gem.stepLabel}
+            </span>
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">Gemini Gem</span>
+          </div>
+          <div>
+            <h3 className="text-xl md:text-2xl font-extrabold text-slate-800">{gem.title}</h3>
+            <p className="text-indigo-600 font-bold text-sm mt-1">{gem.subtitle}</p>
+          </div>
+          <p className="text-slate-500 text-sm leading-relaxed">
+            {gem.description.split('\n').map((line, i) => (
+              <React.Fragment key={i}>
+                {i > 0 && <br />}
+                {line}
+              </React.Fragment>
+            ))}
+          </p>
+
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 max-h-72 overflow-y-auto">
+            <pre className="whitespace-pre-wrap font-mono text-[13px] leading-relaxed text-slate-600">{gem.content}</pre>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3">
+            <button
+              onClick={() => onCopy(gemKey, gem.content)}
+              className={`flex-1 flex items-center justify-center gap-2 px-5 py-3 rounded-xl font-bold text-sm transition-all active:scale-95
+                ${isCopied ? 'bg-green-500 text-white shadow-lg shadow-green-200' : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-100'}`}
+            >
+              {isCopied ? <Icon name="check" size={16} /> : <Icon name="copy" size={16} />}
+              {isCopied ? '已複製，快去貼上' : '複製 Gem 說明內容'}
+            </button>
+            <ExternalToolLink href={GEMINI_URL} icon="sparkles" label="開啟 Gemini 建立 Gem" className="sm:flex-1 sm:w-auto" />
+          </div>
+        </div>
+      );
+    }
+
+    function App() {
+      const [copiedId, setCopiedId] = useState(null);
+
+      const copyToClipboard = (id, text) => {
+        const fallbackCopy = () => {
+          const textArea = document.createElement("textarea");
+          textArea.value = text;
+          textArea.style.position = "fixed";
+          textArea.style.opacity = "0";
+          document.body.appendChild(textArea);
+          textArea.focus();
+          textArea.select();
+          try {
+            document.execCommand('copy');
+            handleCopySuccess(id);
+          } catch (err) {
+            alert('複製失敗，請手動選取複製。');
+          }
+          document.body.removeChild(textArea);
+        };
+
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(text)
+            .then(() => handleCopySuccess(id))
+            .catch(() => fallbackCopy());
+        } else {
+          fallbackCopy();
+        }
+      };
+
+      const handleCopySuccess = (id) => {
+        setCopiedId(id);
+        setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 2000);
+      };
+
+      return (
+        <div className="min-h-screen p-4 md:p-8 flex flex-col items-center">
+          <div className="w-full max-w-4xl space-y-10">
+
+            {/* Header - 品牌識別 */}
+            <div className="text-center space-y-4 mb-4">
+              <div className="inline-flex items-center justify-center mb-2">
+                <img
+                  src="https://i.ibb.co/35mStRnx/Gemini-Generated-Image-8xg52z8xg52z8xg5.jpg"
+                  alt="熊恩Sean Logo"
+                  className="w-24 h-24 rounded-full shadow-lg object-cover border-4 border-white"
+                />
+              </div>
+              <div>
+                <span className="text-xs font-black text-indigo-700 tracking-widest bg-indigo-100 inline-block px-4 py-1.5 rounded-full uppercase">
+                  熊恩Sean 社群經營 x AI實戰 課程專屬
+                </span>
+              </div>
+              <h1 className="text-3xl md:text-4xl font-extrabold text-slate-800 tracking-tight">GMB 地圖排名 AI 工具箱</h1>
+              <p className="text-slate-500 max-w-xl mx-auto text-sm md:text-base">
+                跟著三個步驟，用 Gemini Gem 找出關鍵字、寫好商家說明，<br />
+                再用 Make.com 自動回覆評論，讓 Google 地圖成為你的自動吸客機。
+              </p>
+            </div>
+
+            {/* 工具捷徑 */}
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 space-y-4">
+              <h2 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest">
+                <Icon name="wrench" size={18} className="text-indigo-500" />
+                本課程使用工具
+              </h2>
+              <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3">
+                <ExternalToolLink href={GEMINI_URL} icon="sparkles" label="開啟 Gemini App" className="sm:w-auto" />
+                <ExternalToolLink href={MAKE_URL} icon="workflow" label="開啟 Make.com" className="sm:w-auto" />
+                <ExternalToolLink href={AISTUDIO_URL} icon="key-round" label="前往 Google AI Studio" className="sm:w-auto" />
+              </div>
+            </div>
+
+            {/* Step 1 + 2：Gemini Gem */}
+            <GemCard gemKey="keyword" gem={GEMS.keyword} copiedId={copiedId} onCopy={copyToClipboard} />
+            <GemCard gemKey="description" gem={GEMS.description} copiedId={copiedId} onCopy={copyToClipboard} />
+
+            {/* Step 3 說明：Make.com 自動化 */}
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-8 space-y-5">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-[11px] font-black text-indigo-700 tracking-widest bg-indigo-100 px-3 py-1 rounded-full uppercase">
+                  STEP 3
+                </span>
+                <span className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">Make.com 自動化</span>
+              </div>
+              <h3 className="text-xl md:text-2xl font-extrabold text-slate-800">自動化五星好評回覆</h3>
+              <p className="text-slate-500 text-sm leading-relaxed">
+                在 Make.com 建立情境：<br />
+                新的 Google 商家評論進來 → 交給 Gemini 模組寫回覆 → 自動發布。<br />
+                情境中的 Gemini 模組需要串接你自己的
+                <span className="font-bold text-slate-700"> Gemini API Key</span>，才能運作。
+              </p>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-slate-700 font-bold text-sm">
+                    <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">1</span>
+                    建立 Make.com 情境
+                  </div>
+                  <p className="text-slate-500 text-xs leading-relaxed">前往 Make.com，新增「Google My Business」評論觸發模組，串接一個 Gemini 模組負責產生回覆內容。</p>
+                  <ExternalToolLink href={MAKE_URL} icon="workflow" label="前往 Make.com" />
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-slate-700 font-bold text-sm">
+                    <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">2</span>
+                    申請 Gemini API Key
+                  </div>
+                  <p className="text-slate-500 text-xs leading-relaxed">前往 Google AI Studio，登入後點選左側「Get API key」建立金鑰，貼回 Make.com 的 Gemini 模組設定中。</p>
+                  <ExternalToolLink href={AISTUDIO_URL} icon="key-round" label="前往 Google AI Studio" />
+                </div>
+              </div>
+            </div>
+
+            {/* Step 3：五星客服指令生成器 */}
+            <GemCard gemKey="reply" gem={GEMS.reply} copiedId={copiedId} onCopy={copyToClipboard} />
+
+            {/* Footer / Social Links */}
+            <div className="mt-16 pt-10 border-t border-slate-200/60 flex flex-col items-center space-y-10 pb-12">
+              <div className="flex flex-col items-center space-y-6">
+                <p className="text-sm font-bold text-slate-400 uppercase tracking-[0.2em]">Connect with Sean</p>
+                <div className="flex flex-wrap justify-center gap-4">
+                  <SocialLink href="https://www.instagram.com/c.ksean?igsh=MTVlbHV1a3QwY3duZQ%3D%3D&utm_source=qr" icon="instagram" label="Instagram" color="hover:text-pink-600 hover:bg-pink-50 hover:border-pink-200" />
+                  <SocialLink href="https://www.facebook.com/share/1DxJxYMQKX/?mibextid=wwXIfr" icon="facebook" label="Facebook" color="hover:text-blue-600 hover:bg-blue-50 hover:border-blue-200" />
+                  <SocialLink href="https://www.threads.com/@c.ksean?igshid=NTc4MTIwNjQ2YQ==" icon="at-sign" label="Threads" color="hover:text-black hover:bg-slate-100 hover:border-slate-300" />
+                  <SocialLink href="https://lin.ee/oDg90C1" icon="message-circle" label="LINE" color="hover:text-green-600 hover:bg-green-50 hover:border-green-200" />
+                </div>
+              </div>
+              <div className="text-center">
+                <p className="text-[10px] font-bold text-slate-300 uppercase tracking-widest">© 熊恩Sean • AI 實戰教學系列工具</p>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
