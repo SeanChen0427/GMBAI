@@ -71,7 +71,7 @@
     const explainGbpError = (e) => {
       if (e.status === 401) return '授權已過期，請重新按「連結 Google 商家帳號」。';
       if (e.status === 403) return '沒有存取權限。可能原因：API 還沒在你的 Cloud 專案啟用、商家 API 存取權申請還沒核准，或登入的帳號不是這個商家的管理員。';
-      if (e.status === 429) return '請求太頻繁，等一分鐘再試。';
+      if (e.status === 429) return '配額不足（429）。最常見原因：GBP API 存取申請還沒核准——核准前 Google 給的配額是 0，所有請求都會被擋，等核准信到了再試（注意申請表單填的專案要跟你建 Client ID 的專案是同一個）。若已核准，才是單純請求太頻繁，等一分鐘再試。';
       return '抓取失敗（' + (e.status || '網路錯誤') + '）。請確認網路後再試一次。';
     };
 
