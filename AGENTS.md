@@ -42,6 +42,33 @@
 
 `ExternalToolLink` 元件預設 `w-full`（手機版滿版，避免按鈕寬度不一）。需要在桌機版並排、依內容寬度排列時，呼叫端要另外加 `sm:w-auto`（例如頂部的「本課程使用工具」快捷列）；需要跟旁邊的按鈕平分寬度時要加 `sm:flex-1`（例如每個 Gem 卡片底部「複製說明內容」+「開啟 Gemini」那一排）。修改按鈕排版時延用這個模式，不要讓按鈕在手機版變回不等寬。
 
+## 子頁面：商家月報產生器（`monthly-report/index.html`）
+
+2026-07-10 新增的第二個工具頁，靈感來自外部系統（googlemapproject.on-forge.com 的自動月報），但刻意做成**免登入、免後端**的版本：學員自己從 Google 商家後台「成效」頁抄數據進表單，前端即時產出含環比成長率、關鍵字排行、SVG 趨勢圖、AI 分析段落的月報，用瀏覽器列印存成 PDF。
+
+設計重點：
+
+- 與首頁同一套技術棧與頁首頁尾版型，單檔即可部署
+- 數據存 `localStorage`（key：`gmb-monthly-reports-v1`），同商家下個月產報告時自動帶入上月數字算成長率；有兩個月以上紀錄才會出現趨勢圖區塊
+- 趨勢圖是純 SVG、關鍵字排行是 CSS 長條，**刻意不用 Chart.js**（列印安全、少一個 CDN 依賴），改欄位定義只要動 `METRICS` 常數
+- 範例數據按鈕用「星際萌寵」（遵守示範店名規範）
+- 列印樣式：`.no-print` 隱藏網站頁首頁尾與表單，只印報告本體
+- 首頁 `index.html` 的「課後實戰」卡片以相對路徑 `monthly-report/` 連過來
+
+### 自動抓取模式（2026-07-10 加入，Sean 指定的方向）
+
+Sean 明確要求「學員自己申請 GBP API、自己填憑證」而不是 Sean 中央代管，AI 分析也用學員自己的 Gemini API Key（呼應課程 STEP 3 已教過去 AI Studio 申請金鑰）。實作：
+
+- **GBP OAuth（純前端，無後端）**：學員照頁面內建的六步驟教學（`SetupGuide` 元件）建自己的 GCP 專案 → 啟用 4 支 API（Business Profile Performance / Account Management / Business Information / 舊版 Google My Business API 抓評論）→ 提交 GBP API 存取申請（唯一要等 Google 審核的步驟）→ OAuth 同意畫面停「測試模式」加自己 email 當測試使用者（免送驗證）→ 建網頁應用程式 OAuth Client ID，「已授權的 JavaScript 來源」填工具頁網域（教學文字用 `window.location.origin` 動態顯示，部署到哪就顯示哪）
+- 連結流程：Google Identity Services token flow（`initTokenClient`，scope `business.manage`，token 一小時效期不落地）→ 列帳號 → 列商家 → 選店 → 一次抓「本月＋上月」每日成效加總（`fetchMultiDailyMetricsTimeSeries`，曝光=四個 IMPRESSIONS 指標加總、互動=通話+網站+導航+CONVERSATIONS）＋月粒度搜尋關鍵字（threshold 值有 fallback）＋舊版 v4 評論（分頁掃描、只計報告月份、失敗就靜默略過讓學員手填）
+- **Gemini 一鍵分析**：學員貼自己的 API Key（`type=password` 欄位），前端直接打 `generativelanguage.googleapis.com`（模型常數 `GEMINI_MODEL`，目前 `gemini-2.5-flash`），產出填入分析欄；「複製提示詞」保留為備用路徑
+- Client ID 與 Gemini Key 存 `localStorage`（key：`gmb-report-settings-v1`），只在學員自己瀏覽器
+- 手動填寫模式完整保留（API 還沒核准前的過渡、也是備援）
+- 錯誤訊息都翻成學員看得懂的中文（`explainGbpError`：401 重新連結、403 提示 API 未啟用/未核准/非管理員帳號）
+- **測試現狀**：OAuth 與 API 呼叫用 stub 模擬過整條管線（連結→列店→抓取→填表→環比正確），但**還沒用真實憑證跑過**——第一個學員（或 Sean 自己的商家）設定完成時要實測一次，特別注意舊版 v4 評論 API 是否還能啟用
+
+另外 2026-07-10 修了一個共用 `Icon` 元件的舊 bug：`window.lucide.icons` 的 key 是 PascalCase（如 `Eye`），原本用 kebab-case 查找導致所有 lucide 圖示從未渲染。兩個頁面的 `Icon` 元件都已改為轉 PascalCase 後查找。
+
 ## 目前狀態（2026-07-01）
 
 - 已完成第一版並推上 https://github.com/SeanChen0427/GMBAI（分支 `main`）

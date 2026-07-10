@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GMB 商家月報產生器 - 熊恩Sean 課程專屬</title>
+
+  <!-- 引入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- 引入 React 和 ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+
+  <!-- 引入 Babel -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- 引入 Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <!-- Google Identity Services（GBP 自動抓取的 OAuth 登入用） -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+  <style>
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #ffffff !important; }
+      .print-area { box-shadow: none !important; border: none !important; }
+    }
+    @page { margin: 12mm; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased font-sans">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useRef, useEffect } = React;
+
+    const STORAGE_KEY = 'gmb-monthly-reports-v1';
+    const LAST_STORE_KEY = 'gmb-last-store';
+    const SETTINGS_KEY = 'gmb-report-settings-v1'; // 學員自己的 Client ID / Gemini Key，只存在本機瀏覽器
+
+    // ===== GBP API 與 Gemini 設定 =====
+    const GBP_SCOPE = 'https://www.googleapis.com/auth/business.manage';
+    const GEMINI_MODEL = 'gemini-2.5-flash';
+    const DAILY_METRICS = [
+      'BUSINESS_IMPRESSIONS_DESKTOP_MAPS', 'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH',
+      'BUSINESS_IMPRESSIONS_MOBILE_MAPS', 'BUSINESS_IMPRESSIONS_MOBILE_SEARCH',
+      'CALL_CLICKS', 'WEBSITE_CLICKS', 'BUSINESS_DIRECTION_REQUESTS', 'BUSINESS_CONVERSATIONS'
+    ];
+
+    const loadSettings = () => {
+      try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; }
+      catch (e) { return {}; }
+    };
+    const saveSettings = (patch) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...loadSettings(), ...patch }));
+    };
+
+    const gbpFetch = async (url, token) => {
+      const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
+      if (!r.ok) {
+        const body = await r.text().catch(() => '');
+        const err = new Error(body);
+        err.status = r.status;
+        throw err;
+      }
+      return r.json();
+    };
+
+    const explainGbpError = (e) => {
+      if (e.status === 401) return '授權已過期，請重新按「連結 Google 商家帳號」。';
+      if (e.status === 403) return '沒有存取權限。可能原因：API 還沒在你的 Cloud 專案啟用、商家 API 存取權申請還沒核准，或登入的帳號不是這個商家的管理員。';
+      if (e.status === 429) return '請求太頻繁，等一分鐘再試。';
+      return '抓取失敗（' + (e.status || '網路錯誤') + '）。請確認網路後再試一次。';
+    };
+
+    // 抓某個月的每日成效並加總成月數據
+    const fetchMonthMetrics = async (locationName, month, token) => {
+      const [y, m] = month.split('-').map(Number);
+      const lastDay = new Date(y, m, 0).getDate();
+      const p = new URLSearchParams();
+      DAILY_METRICS.forEach((dm) => p.append('dailyMetrics', dm));
+      p.append('dailyRange.startDate.year', y);
+      p.append('dailyRange.startDate.month', m);
+      p.append('dailyRange.startDate.day', 1);
+      p.append('dailyRange.endDate.year', y);
+      p.append('dailyRange.endDate.month', m);
+      p.append('dailyRange.endDate.day', lastDay);
+      const data = await gbpFetch(`https://businessprofileperformance.googleapis.com/v1/${locationName}:fetchMultiDailyMetricsTimeSeries?${p}`, token);
+      const totals = {};
+      (data.multiDailyMetricTimeSeries || []).forEach((group) => {
+        (group.dailyMetricTimeSeries || []).forEach((s) => {
+          const sum = ((s.timeSeries || {}).datedValues || []).reduce((a, d) => a + (Number(d.value) || 0), 0);
+          totals[s.dailyMetric] = (totals[s.dailyMetric] || 0) + sum;
+        });
+      });
+      const calls = totals.CALL_CLICKS || 0;
+      const clicks = totals.WEBSITE_CLICKS || 0;
+      const directions = totals.BUSINESS_DIRECTION_REQUESTS || 0;
+      return {
+        impressions: (totals.BUSINESS_IMPRESSIONS_DESKTOP_MAPS || 0) + (totals.BUSINESS_IMPRESSIONS_DESKTOP_SEARCH || 0)
+                   + (totals.BUSINESS_IMPRESSIONS_MOBILE_MAPS || 0) + (totals.BUSINESS_IMPRESSIONS_MOBILE_SEARCH || 0),
+        calls, clicks, directions,
+        interactions: calls + clicks + directions + (totals.BUSINESS_CONVERSATIONS || 0),
+      };
+    };
+
+    // 抓某個月的搜尋關鍵字（Google 這支只提供月粒度，且新月份數據會晚幾天出來）
+    const fetchMonthKeywords = async (locationName, month, token) => {
+      const [y, m] = month.split('-').map(Number);
+      const p = new URLSearchParams();
+      p.append('monthlyRange.startMonth.year', y);
+      p.append('monthlyRange.startMonth.month', m);
+      p.append('monthlyRange.endMonth.year', y);
+      p.append('monthlyRange.endMonth.month', m);
+      const data = await gbpFetch(`https://businessprofileperformance.googleapis.com/v1/${locationName}/searchkeywords/impressions/monthly?${p}`, token);
+      return (data.searchKeywordsCounts || [])
+        .map((k) => {
+          const v = (k.insightsValue || {}).value ?? (k.insightsValue || {}).threshold ?? '';
+          return `${k.searchKeyword} ${v}`.trim();
+        })
+        .slice(0, 20)
+        .join('\n');
+    };
+
+    // 抓評論（走舊版 v4 API，抓不到就略過讓學員手填）
+    const fetchMonthReviews = async (accountName, locationName, month, token) => {
+      const [y, m] = month.split('-').map(Number);
+      const start = new Date(y, m - 1, 1);
+      const end = new Date(y, m, 1);
+      let pageToken = '', total = 0, five = 0;
+      for (let page = 0; page < 4; page++) {
+        const p = new URLSearchParams({ pageSize: '50', orderBy: 'updateTime desc' });
+        if (pageToken) p.append('pageToken', pageToken);
+        const data = await gbpFetch(`https://mybusiness.googleapis.com/v4/${accountName}/${locationName}/reviews?${p}`, token);
+        const reviews = data.reviews || [];
+        let sawOlder = false;
+        reviews.forEach((rv) => {
+          const t = new Date(rv.createTime);
+          if (t >= start && t < end) {
+            total++;
+            if (rv.starRating === 'FIVE') five++;
+          } else if (t < start) {
+            sawOlder = true;
+          }
+        });
+        pageToken = data.nextPageToken;
+        if (!pageToken || sawOlder) break;
+      }
+      return { total, five };
+    };
+
+    // ===== 數據欄位定義（新增指標時改這裡即可） =====
+    const METRICS = [
+      { key: 'impressions',  label: '總曝光',   hint: '成效頁「商家檔案瀏覽次數」（搜尋＋地圖合計）', icon: 'eye' },
+      { key: 'interactions', label: '互動次數', hint: '成效頁「互動次數」總計', icon: 'mouse-pointer-click' },
+      { key: 'calls',        label: '通話次數', hint: '成效頁「來電」次數', icon: 'phone' },
+      { key: 'directions',   label: '路線規劃', hint: '成效頁「規劃路線」（導航）次數', icon: 'map-pin' },
+      { key: 'clicks',       label: '網站點擊', hint: '成效頁「網站點擊」次數', icon: 'globe' },
+    ];
+
+    // ===== 小工具函式 =====
+    const parseNum = (v) => {
+      if (v === null || v === undefined) return null;
+      const s = String(v).replace(/[,\s，]/g, '');
+      if (s === '') return null;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const fmt = (n) => (n === null || n === undefined) ? '—' : n.toLocaleString('zh-TW');
+
+    const defaultMonth = () => {
+      const d = new Date();
+      d.setMonth(d.getMonth() - 1); // 預設上個月（月報通常做上個月的）
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
+
+    const prevMonthStr = (month) => {
+      if (!month) return null;
+      const [y, m] = month.split('-').map(Number);
+      const d = new Date(y, m - 2, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
+
+    const monthLabel = (month) => {
+      if (!month) return '';
+      const [y, m] = month.split('-');
+      return `${y}年${Number(m)}月`;
+    };
+
+    const growthPct = (cur, prev) => {
+      if (cur === null || prev === null || prev === 0) return null;
+      return ((cur - prev) / prev) * 100;
+    };
+
+    const parseKeywords = (text) => {
+      if (!text) return [];
+      return text.split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const m = line.match(/^(.+?)[\s,，\t]+([\d,]+)\s*$/);
+          if (m) return { name: m[1].trim(), count: parseNum(m[2]) };
+          return { name: line, count: null };
+        })
+        .sort((a, b) => (b.count || 0) - (a.count || 0))
+        .slice(0, 10);
+    };
+
+    // ===== localStorage 存取 =====
+    const loadAll = () => {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; }
+      catch (e) { return {}; }
+    };
+
+    const saveRecord = (record) => {
+      const all = loadAll();
+      all[`${record.store}|${record.month}`] = record;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+      localStorage.setItem(LAST_STORE_KEY, record.store);
+    };
+
+    const loadRecord = (store, month) => {
+      if (!store || !month) return null;
+      return loadAll()[`${store}|${month}`] || null;
+    };
+
+    const loadHistory = (store) => {
+      const all = loadAll();
+      return Object.values(all)
+        .filter((r) => r.store === store)
+        .sort((a, b) => a.month.localeCompare(b.month));
+    };
+
+    // ===== Icon 元件（與工具箱首頁共用寫法） =====
+    const Icon = ({ name, size = 24, className = '' }) => {
+      const spanRef = useRef(null);
+      useEffect(() => {
+        // lucide.icons 的 key 是 PascalCase（如 Eye），data-lucide 屬性用 kebab-case（如 eye）
+        const pascal = name.split('-').map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join('');
+        if (spanRef.current && window.lucide && window.lucide.icons[pascal]) {
+          spanRef.current.innerHTML = `<i data-lucide="${name}"></i>`;
+          window.lucide.createIcons({
+            icons: { [pascal]: window.lucide.icons[pascal] },
+            nameAttr: 'data-lucide',
+            root: spanRef.current,
+            attrs: { width: size, height: size }
+          });
+        }
+      }, [name, size]);
+      return <span ref={spanRef} className={`inline-flex items-center justify-center ${className}`}></span>;
+    };
+
+    const SocialLink = ({ href, icon, label, color }) => (
+      <a href={href} target="_blank" rel="noopener noreferrer"
+         className={`flex items-center gap-2.5 px-6 py-3 rounded-2xl bg-white border border-slate-200 text-slate-600 transition-all duration-300 shadow-sm font-bold text-sm ${color}`}>
+        <Icon name={icon} size={20} /> {label}
+      </a>
+    );
+
+    // ===== 表單欄位元件 =====
+    const NumField = ({ label, hint, value, onChange, placeholder }) => (
+      <label className="block">
+        <span className="text-sm font-bold text-slate-700">{label}</span>
+        {hint && <span className="block text-xs text-slate-400 mt-0.5 leading-relaxed">{hint}</span>}
+        <input
+          type="text" inputMode="numeric" value={value} placeholder={placeholder || '例：1,234'}
+          onChange={(e) => onChange(e.target.value)}
+          className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none transition"
+        />
+      </label>
+    );
+
+    // ===== GBP API 申請教學（一次性設定） =====
+    function SetupGuide() {
+      const [open, setOpen] = useState(false);
+      const origin = window.location.origin;
+      const steps = [
+        {
+          t: '建立 Google Cloud 專案',
+          d: '用「管理商家的那個 Google 帳號」登入 Google Cloud Console，建立新專案（名稱隨意，例如 gmb-report）。',
+          href: 'https://console.cloud.google.com/projectcreate', label: '開啟 Google Cloud Console'
+        },
+        {
+          t: '啟用 4 支 API',
+          d: '在「API 和服務 → 程式庫」搜尋並逐一啟用：Business Profile Performance API、My Business Account Management API、My Business Business Information API、Google My Business API（抓評論用）。',
+          href: 'https://console.cloud.google.com/apis/library', label: '開啟 API 程式庫'
+        },
+        {
+          t: '申請商家 API 存取權（唯一要等的一步）',
+          d: '照 Google 官方說明頁的指示提交「存取要求表單」，要填你的 Cloud 專案編號與商家資訊。Google 審核通過會寄 email 通知，通常數天到兩週。還沒核准前，先用下面的手動填寫模式。',
+          href: 'https://developers.google.com/my-business/content/prereqs', label: '開啟官方申請說明'
+        },
+        {
+          t: '設定 OAuth 同意畫面',
+          d: '「API 和服務 → OAuth 同意畫面」：使用者類型選「外部」，App 維持「測試」狀態就好（不用送驗證），然後到「測試使用者」把你自己的 Google 帳號 email 加進去。',
+          href: 'https://console.cloud.google.com/apis/credentials/consent', label: '開啟 OAuth 同意畫面'
+        },
+        {
+          t: '建立 OAuth 用戶端 ID',
+          d: `「API 和服務 → 憑證 → 建立憑證 → OAuth 用戶端 ID」，應用程式類型選「網頁應用程式」，「已授權的 JavaScript 來源」新增這一行（一字不差）：${origin}`,
+          href: 'https://console.cloud.google.com/apis/credentials', label: '開啟憑證頁'
+        },
+        {
+          t: '把 Client ID 貼回這個頁面',
+          d: '建立完成會得到一串「xxxx.apps.googleusercontent.com」，複製貼到下方欄位，按「連結 Google 商家帳號」。設定只做這一次，之後每個月直接連結、抓取。'
+        },
+      ];
+      return (
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+          <button onClick={() => setOpen(!open)} className="w-full flex items-center justify-between text-sm font-bold text-slate-700">
+            <span className="flex items-center gap-2">
+              <Icon name="graduation-cap" size={16} className="text-indigo-500" />
+              第一次使用？六步驟申請教學（設定一次，之後每月都能自動抓）
+            </span>
+            <Icon name={open ? 'chevron-up' : 'chevron-down'} size={16} className="text-slate-400" />
+          </button>
+          {open && (
+            <div className="space-y-3 pt-1">
+              {steps.map((s, i) => (
+                <div key={i} className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-slate-700 font-bold text-sm">
+                    <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">{i + 1}</span>
+                    {s.t}
+                  </div>
+                  <p className="text-slate-500 text-xs leading-relaxed break-all">{s.d}</p>
+                  {s.href && (
+                    <a href={s.href} target="_blank" rel="noopener noreferrer"
+                       className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800">
+                      <Icon name="arrow-up-right" size={12} /> {s.label}
+                    </a>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ===== 成長率徽章 =====
+    const GrowthBadge = ({ cur, prev, compareLabel = '較上月' }) => {
+      const pct = growthPct(cur, prev);
+      if (pct === null) return <span className="text-[11px] font-bold text-slate-300">無上月數據</span>;
+      const up = pct > 0.05, down = pct < -0.05;
+      const cls = up ? 'text-emerald-600 bg-emerald-50' : down ? 'text-rose-600 bg-rose-50' : 'text-slate-500 bg-slate-100';
+      const arrow = up ? '▲' : down ? '▼' : '＝';
+      return (
+        <span className={`inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-full ${cls}`}>
+          {arrow} {Math.abs(pct).toFixed(1)}% <span className="font-bold opacity-70">{compareLabel}</span>
+        </span>
+      );
+    };
+
+    // ===== 趨勢長條圖（純 SVG，列印安全） =====
+    const TrendChart = ({ history, field, label }) => {
+      const data = history.slice(-6);
+      if (data.length < 2) return null;
+      const w = 640, h = 220, padX = 16, padTop = 34, padBottom = 40;
+      const max = Math.max(...data.map((d) => d[field] || 0), 1);
+      const slot = (w - padX * 2) / data.length;
+      const barW = Math.min(slot * 0.55, 72);
+      return (
+        <div>
+          <p className="text-sm font-bold text-slate-700 mb-2">{label}趨勢（近 {data.length} 個月）</p>
+          <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto">
+            {data.map((d, i) => {
+              const v = d[field] || 0;
+              const barH = Math.max((v / max) * (h - padTop - padBottom), 2);
+              const x = padX + slot * i + (slot - barW) / 2;
+              const y = h - padBottom - barH;
+              const isLast = i === data.length - 1;
+              return (
+                <g key={d.month}>
+                  <rect x={x} y={y} width={barW} height={barH} rx="6"
+                        fill={isLast ? '#4f46e5' : '#c7d2fe'} />
+                  <text x={x + barW / 2} y={y - 8} textAnchor="middle"
+                        fontSize="13" fontWeight="700" fill={isLast ? '#4338ca' : '#64748b'}>
+                    {fmt(v)}
+                  </text>
+                  <text x={x + barW / 2} y={h - padBottom + 22} textAnchor="middle"
+                        fontSize="12" fontWeight="600" fill="#94a3b8">
+                    {monthLabel(d.month)}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      );
+    };
+
+    // ===== 報告本體 =====
+    function Report({ record, history }) {
+      const prev = history.length >= 2 ? history[history.length - 2] : null;
+      const prevOf = (key) => {
+        if (record.prevManual && record.prevManual[key] !== null && record.prevManual[key] !== undefined) return record.prevManual[key];
+        return prev ? (prev[key] ?? null) : null;
+      };
+      const keywords = parseKeywords(record.keywords);
+      const maxKw = Math.max(...keywords.map((k) => k.count || 0), 1);
+      const newReviews = parseNum(record.newReviews);
+      const fiveStar = parseNum(record.fiveStar);
+      const fivePct = (newReviews && fiveStar !== null) ? (fiveStar / newReviews) * 100 : null;
+      const today = new Date();
+      const todayStr = `${today.getFullYear()}/${String(today.getMonth() + 1).padStart(2, '0')}/${String(today.getDate()).padStart(2, '0')}`;
+
+      return (
+        <div className="print-area bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-10 space-y-8">
+
+          {/* 報告標頭 */}
+          <div className="border-b border-slate-100 pb-6">
+            <p className="text-[11px] font-black text-indigo-700 tracking-widest uppercase mb-2">Google 商家成效月報</p>
+            <h2 className="text-2xl md:text-3xl font-extrabold text-slate-800 tracking-tight">{record.store}</h2>
+            <p className="text-indigo-600 font-bold mt-1">{monthLabel(record.month)} 月報</p>
+          </div>
+
+          {/* KPI 概覽 */}
+          <div>
+            <h3 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest mb-4">
+              <Icon name="gauge" size={18} className="text-indigo-500" /> 商家成效概覽
+            </h3>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+              {METRICS.map((m) => {
+                const cur = record[m.key];
+                if (cur === null) return null;
+                return (
+                  <div key={m.key} className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-slate-500 text-xs font-bold">
+                      <Icon name={m.icon} size={14} className="text-indigo-500" /> {m.label}
+                    </div>
+                    <p className="text-2xl md:text-3xl font-extrabold text-slate-800 tracking-tight">{fmt(cur)}</p>
+                    <GrowthBadge cur={cur} prev={prevOf(m.key)} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 評論口碑 */}
+          {newReviews !== null && (
+            <div>
+              <h3 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest mb-4">
+                <Icon name="star" size={18} className="text-amber-500" /> 評論口碑
+              </h3>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                  <p className="text-slate-500 text-xs font-bold">本月新評論</p>
+                  <p className="text-2xl md:text-3xl font-extrabold text-slate-800 mt-1">{fmt(newReviews)} <span className="text-sm font-bold text-slate-400">則</span></p>
+                </div>
+                {fiveStar !== null && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                    <p className="text-slate-500 text-xs font-bold">五星評價</p>
+                    <p className="text-2xl md:text-3xl font-extrabold text-slate-800 mt-1">{fmt(fiveStar)} <span className="text-sm font-bold text-slate-400">則</span></p>
+                  </div>
+                )}
+                {fivePct !== null && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 col-span-2 md:col-span-1">
+                    <p className="text-amber-700 text-xs font-bold">五星佔比</p>
+                    <p className="text-2xl md:text-3xl font-extrabold text-amber-600 mt-1">{fivePct.toFixed(1)}%</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 關鍵字排行 */}
+          {keywords.length > 0 && (
+            <div>
+              <h3 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest mb-4">
+                <Icon name="search" size={18} className="text-indigo-500" /> 熱門搜尋關鍵字 TOP {keywords.length}
+              </h3>
+              <div className="space-y-2.5">
+                {keywords.map((k, i) => (
+                  <div key={i} className="flex items-center gap-3">
+                    <span className="w-6 text-right text-xs font-black text-slate-400 flex-shrink-0">{i + 1}</span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-baseline justify-between gap-2 mb-1">
+                        <span className="text-sm font-bold text-slate-700 truncate">{k.name}</span>
+                        <span className="text-xs font-bold text-slate-400 flex-shrink-0">{k.count !== null ? `${fmt(k.count)} 次曝光` : ''}</span>
+                      </div>
+                      {k.count !== null && (
+                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div className="h-full rounded-full bg-indigo-500" style={{ width: `${Math.max((k.count / maxKw) * 100, 3)}%` }}></div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 趨勢圖（需至少兩個月紀錄） */}
+          {history.length >= 2 && (
+            <div className="space-y-6">
+              <h3 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest">
+                <Icon name="trending-up" size={18} className="text-indigo-500" /> 近月趨勢
+              </h3>
+              <TrendChart history={history} field="impressions" label="總曝光" />
+              <TrendChart history={history} field="interactions" label="互動次數" />
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-xs text-slate-400 uppercase tracking-wider border-b border-slate-200">
+                      <th className="py-2 pr-4 font-bold">月份</th>
+                      {METRICS.map((m) => <th key={m.key} className="py-2 pr-4 font-bold text-right">{m.label}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.slice(-6).map((r) => (
+                      <tr key={r.month} className={`border-b border-slate-100 ${r.month === record.month ? 'bg-indigo-50/60 font-bold text-slate-800' : 'text-slate-600'}`}>
+                        <td className="py-2 pr-4 whitespace-nowrap">{monthLabel(r.month)}</td>
+                        {METRICS.map((m) => <td key={m.key} className="py-2 pr-4 text-right tabular-nums">{fmt(r[m.key])}</td>)}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* AI 顧問分析 */}
+          {record.analysis && record.analysis.trim() && (
+            <div>
+              <h3 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest mb-4">
+                <Icon name="lightbulb" size={18} className="text-amber-500" /> 本月分析與下月建議
+              </h3>
+              <div className="bg-indigo-50/60 border border-indigo-100 rounded-2xl p-5">
+                <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{record.analysis.trim()}</p>
+              </div>
+            </div>
+          )}
+
+          {/* 報告頁尾 */}
+          <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-slate-400">本報告數據彙整自 Google 商家檔案後台，僅供營運追蹤參考。</p>
+            <p className="text-[11px] text-slate-400">製表日期：{todayStr}</p>
+          </div>
+        </div>
+      );
+    }
+
+    // ===== 主程式 =====
+    function App() {
+      const emptyForm = {
+        store: localStorage.getItem(LAST_STORE_KEY) || '',
+        month: defaultMonth(),
+        impressions: '', interactions: '', calls: '', directions: '', clicks: '',
+        newReviews: '', fiveStar: '', keywords: '', analysis: ''
+      };
+      const [mode, setMode] = useState('edit');
+      const [form, setForm] = useState(emptyForm);
+      const [prevForm, setPrevForm] = useState({ impressions: '', interactions: '', calls: '', directions: '', clicks: '' });
+      const [prevAuto, setPrevAuto] = useState(false);
+      const [showPrev, setShowPrev] = useState(false);
+      const [error, setError] = useState('');
+      const [copied, setCopied] = useState(false);
+      const [record, setRecord] = useState(null);
+      const [history, setHistory] = useState([]);
+
+      // GBP 自動抓取相關狀態
+      const settings = loadSettings();
+      const [clientId, setClientId] = useState(settings.clientId || '');
+      const [geminiKey, setGeminiKey] = useState(settings.geminiKey || '');
+      const [token, setToken] = useState(null);
+      const [locations, setLocations] = useState([]);
+      const [selectedLoc, setSelectedLoc] = useState('');
+      const [fetchBusy, setFetchBusy] = useState('');
+      const [fetchError, setFetchError] = useState('');
+      const [fetchDone, setFetchDone] = useState('');
+      const [aiBusy, setAiBusy] = useState(false);
+      const [aiError, setAiError] = useState('');
+
+      const set = (key) => (v) => setForm((f) => ({ ...f, [key]: typeof v === 'string' ? v : v.target.value }));
+
+      // 自動帶入上月已儲存的紀錄
+      useEffect(() => {
+        const rec = loadRecord(form.store.trim(), prevMonthStr(form.month));
+        if (rec) {
+          setPrevForm({
+            impressions: rec.impressions !== null ? String(rec.impressions) : '',
+            interactions: rec.interactions !== null ? String(rec.interactions) : '',
+            calls: rec.calls !== null ? String(rec.calls) : '',
+            directions: rec.directions !== null ? String(rec.directions) : '',
+            clicks: rec.clicks !== null ? String(rec.clicks) : '',
+          });
+          setPrevAuto(true);
+        } else {
+          setPrevAuto(false);
+        }
+      }, [form.store, form.month]);
+
+      const fillDemo = () => {
+        setForm({
+          store: '星際萌寵', month: defaultMonth(),
+          impressions: '18,420', interactions: '1,562', calls: '89', directions: '743', clicks: '512',
+          newReviews: '21', fiveStar: '19',
+          keywords: '寵物用品 1240\n貓咪主食罐 860\n寵物零食 655\n楠梓 寵物店 432\n狗飼料 388',
+          analysis: ''
+        });
+        setPrevForm({ impressions: '12,300', interactions: '980', calls: '61', directions: '500', clicks: '350' });
+        setShowPrev(true);
+        setError('');
+      };
+
+      const buildAiPrompt = () => {
+        const lines = METRICS.map((m) => {
+          const cur = parseNum(form[m.key]);
+          const prev = parseNum(prevForm[m.key]);
+          if (cur === null) return null;
+          const pct = growthPct(cur, prev);
+          return `- ${m.label}：${fmt(cur)}${prev !== null ? `（上月 ${fmt(prev)}${pct !== null ? `，${pct >= 0 ? '成長' : '下滑'} ${Math.abs(pct).toFixed(1)}%` : ''}）` : ''}`;
+        }).filter(Boolean).join('\n');
+        const kws = parseKeywords(form.keywords).slice(0, 5).map((k) => k.count !== null ? `${k.name}（${fmt(k.count)} 次）` : k.name).join('、');
+        const nr = parseNum(form.newReviews), fs = parseNum(form.fiveStar);
+        return `你是一位 Google 商家檔案（GBP）在地 SEO 顧問。以下是「${form.store.trim()}」${monthLabel(form.month)}的營運數據，請用繁體中文寫一段給店家老闆看的月度分析，包含：
+
+1. 本月亮點（2 到 3 點）
+2. 需要注意的訊號（1 到 2 點）
+3. 下個月的具體行動建議（2 到 3 點，要具體可執行）
+
+語氣專業易懂，不要使用 emoji，直接輸出分析內容本身（不要標題以外的開場白），總長度 300 字以內。
+
+數據如下：
+${lines}${nr !== null ? `\n- 本月新評論：${fmt(nr)} 則${fs !== null ? `（五星 ${fmt(fs)} 則）` : ''}` : ''}${kws ? `\n- 熱門搜尋關鍵字：${kws}` : ''}`;
+      };
+
+      const copyPrompt = () => {
+        const text = buildAiPrompt();
+        const done = () => { setCopied(true); setTimeout(() => setCopied(false), 2000); };
+        const fallbackCopy = () => {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus(); ta.select();
+          try { document.execCommand('copy'); done(); }
+          catch (e) { alert('複製失敗，請手動選取複製。'); }
+          document.body.removeChild(ta);
+        };
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(text).then(done).catch(fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+      };
+
+      // ===== GBP 自動抓取 =====
+      const connectGoogle = () => {
+        const cid = clientId.trim();
+        setFetchError(''); setFetchDone('');
+        if (!cid) { setFetchError('請先貼上你自己的 OAuth Client ID（見上方教學步驟 6）'); return; }
+        if (!(window.google && google.accounts && google.accounts.oauth2)) {
+          setFetchError('Google 登入元件還沒載入完成，等兩秒再按一次。'); return;
+        }
+        saveSettings({ clientId: cid });
+        const tc = google.accounts.oauth2.initTokenClient({
+          client_id: cid,
+          scope: GBP_SCOPE,
+          callback: async (resp) => {
+            if (resp.error) { setFetchError('授權沒有完成：' + resp.error + '。請確認你的 email 已加入 OAuth 同意畫面的「測試使用者」。'); return; }
+            setToken(resp.access_token);
+            setFetchBusy('已連結，正在讀取你的商家清單…');
+            try {
+              const acc = await gbpFetch('https://mybusinessaccountmanagement.googleapis.com/v1/accounts', resp.access_token);
+              const locs = [];
+              for (const a of (acc.accounts || [])) {
+                const d = await gbpFetch(`https://mybusinessbusinessinformation.googleapis.com/v1/${a.name}/locations?readMask=name,title&pageSize=100`, resp.access_token);
+                (d.locations || []).forEach((l) => locs.push({ account: a.name, name: l.name, title: l.title || l.name }));
+              }
+              if (locs.length === 0) { setFetchError('這個帳號底下找不到任何商家。請確認用的是商家管理員帳號。'); }
+              setLocations(locs);
+              setSelectedLoc(locs.length ? locs[0].name : '');
+            } catch (e) {
+              setFetchError(explainGbpError(e));
+            } finally {
+              setFetchBusy('');
+            }
+          },
+        });
+        tc.requestAccessToken();
+      };
+
+      const autoFetch = async () => {
+        setFetchError(''); setFetchDone('');
+        const loc = locations.find((l) => l.name === selectedLoc);
+        if (!loc || !token) { setFetchError('請先連結 Google 商家帳號並選擇商家。'); return; }
+        if (!form.month) { setFetchError('請先選擇報告月份。'); return; }
+        try {
+          setFetchBusy(`正在抓取 ${monthLabel(form.month)} 的成效數據…`);
+          const cur = await fetchMonthMetrics(loc.name, form.month, token);
+          setFetchBusy(`正在抓取 ${monthLabel(prevMonthStr(form.month))} 的數據（算成長率用）…`);
+          const prev = await fetchMonthMetrics(loc.name, prevMonthStr(form.month), token);
+
+          let kwText = '';
+          try {
+            setFetchBusy('正在抓取搜尋關鍵字…');
+            kwText = await fetchMonthKeywords(loc.name, form.month, token);
+          } catch (e) { /* 關鍵字數據會晚幾天出來，抓不到就留白 */ }
+
+          let rv = null;
+          try {
+            setFetchBusy('正在抓取評論…');
+            rv = await fetchMonthReviews(loc.account, loc.name, form.month, token);
+          } catch (e) { /* 舊版評論 API 沒開通就跳過，讓學員手填 */ }
+
+          setForm((f) => ({
+            ...f,
+            store: f.store.trim() || loc.title,
+            impressions: String(cur.impressions), interactions: String(cur.interactions),
+            calls: String(cur.calls), directions: String(cur.directions), clicks: String(cur.clicks),
+            keywords: kwText || f.keywords,
+            newReviews: rv ? String(rv.total) : f.newReviews,
+            fiveStar: rv ? String(rv.five) : f.fiveStar,
+          }));
+          setPrevForm({
+            impressions: String(prev.impressions), interactions: String(prev.interactions),
+            calls: String(prev.calls), directions: String(prev.directions), clicks: String(prev.clicks),
+          });
+          setPrevAuto(false);
+          const skipped = [!kwText && '關鍵字（Google 數據通常晚幾天才出來）', !rv && '評論'].filter(Boolean);
+          setFetchDone(`抓取完成，本月與上月數據已填入下方表單。${skipped.length ? '「' + skipped.join('、') + '」沒抓到，可以手動補填。' : ''}往下捲檢查後按「產生報告」。`);
+        } catch (e) {
+          setFetchError(explainGbpError(e));
+        } finally {
+          setFetchBusy('');
+        }
+      };
+
+      // ===== Gemini 直接產生分析 =====
+      const generateAnalysis = async () => {
+        const key = geminiKey.trim();
+        setAiError('');
+        if (!key) { setAiError('請先貼上你自己的 Gemini API Key（到 Google AI Studio 免費申請，課程 STEP 3 教過）'); return; }
+        if (!form.store.trim() || parseNum(form.impressions) === null) { setAiError('請先填好商家名稱與本月數據（或用上方自動抓取），AI 才有東西可以分析。'); return; }
+        saveSettings({ geminiKey: key });
+        setAiBusy(true);
+        try {
+          const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(key)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ contents: [{ parts: [{ text: buildAiPrompt() }] }] }),
+          });
+          if (!r.ok) {
+            const body = await r.text().catch(() => '');
+            throw new Error(r.status + ' ' + body.slice(0, 200));
+          }
+          const data = await r.json();
+          const text = (((data.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text).join('') || '';
+          if (!text.trim()) throw new Error('AI 沒有回傳內容');
+          setForm((f) => ({ ...f, analysis: text.trim() }));
+        } catch (e) {
+          const msg = String(e.message || e);
+          if (msg.startsWith('400') && msg.includes('API key')) setAiError('API Key 無效，請回 Google AI Studio 確認後重貼。');
+          else if (msg.startsWith('429')) setAiError('免費額度暫時用完了，等一分鐘再試。');
+          else setAiError('產生失敗：' + msg + '。也可以改用下方「複製提示詞」手動貼給 Gemini。');
+        } finally {
+          setAiBusy(false);
+        }
+      };
+
+      const generate = () => {
+        const store = form.store.trim();
+        if (!store) { setError('請填寫商家名稱'); return; }
+        if (!form.month) { setError('請選擇報告月份'); return; }
+        if (parseNum(form.impressions) === null) { setError('請至少填寫「總曝光」數據'); return; }
+        setError('');
+
+        const rec = {
+          store, month: form.month,
+          impressions: parseNum(form.impressions),
+          interactions: parseNum(form.interactions),
+          calls: parseNum(form.calls),
+          directions: parseNum(form.directions),
+          clicks: parseNum(form.clicks),
+          newReviews: form.newReviews, fiveStar: form.fiveStar,
+          keywords: form.keywords, analysis: form.analysis,
+          prevManual: prevAuto ? null : {
+            impressions: parseNum(prevForm.impressions),
+            interactions: parseNum(prevForm.interactions),
+            calls: parseNum(prevForm.calls),
+            directions: parseNum(prevForm.directions),
+            clicks: parseNum(prevForm.clicks),
+          },
+          savedAt: new Date().toISOString(),
+        };
+        saveRecord(rec);
+        setRecord(rec);
+        setHistory(loadHistory(store));
+        setMode('report');
+        window.scrollTo({ top: 0 });
+      };
+
+      return (
+        <div className="min-h-screen p-4 md:p-8 flex flex-col items-center">
+          <div className="w-full max-w-4xl space-y-10">
+
+            {/* Header - 品牌識別 */}
+            <div className="text-center space-y-4 mb-4 no-print">
+              <div className="inline-flex items-center justify-center mb-2">
+                <img
+                  src="https://i.ibb.co/35mStRnx/Gemini-Generated-Image-8xg52z8xg52z8xg5.jpg"
+                  alt="熊恩Sean Logo"
+                  className="w-24 h-24 rounded-full shadow-lg object-cover border-4 border-white"
+                />
+              </div>
+              <div>
+                <span className="text-xs font-black text-indigo-700 tracking-widest bg-indigo-100 inline-block px-4 py-1.5 rounded-full uppercase">
+                  熊恩Sean 社群經營 x AI實戰 課程專屬
+                </span>
+              </div>
+              <h1 className="text-3xl md:text-4xl font-extrabold text-slate-800 tracking-tight">GMB 商家月報產生器</h1>
+              <p className="text-slate-500 max-w-xl mx-auto text-sm md:text-base">
+                把 Google 商家後台的數據抄進表單，三分鐘產出一份<br />
+                能直接交給店家老闆的專業成效月報。
+              </p>
+            </div>
+
+            {mode === 'edit' && (
+              <React.Fragment>
+                {/* 使用說明 */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 space-y-4 no-print">
+                  <h2 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest">
+                    <Icon name="list-checks" size={18} className="text-indigo-500" /> 三步驟完成月報
+                  </h2>
+                  <div className="grid sm:grid-cols-3 gap-4">
+                    {[
+                      { n: 1, t: '抄數據', d: '打開 Google 商家後台的「成效」頁，把曝光、互動等數字抄進下方表單。' },
+                      { n: 2, t: '產生報告', d: '按「產生報告」，系統自動計算成長率、排出關鍵字排行與趨勢圖。' },
+                      { n: 3, t: '存成 PDF', d: '按「下載 PDF」，用瀏覽器的列印功能存檔，直接交給店家。' },
+                    ].map((s) => (
+                      <div key={s.n} className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2">
+                        <div className="flex items-center gap-2 text-slate-700 font-bold text-sm">
+                          <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">{s.n}</span>
+                          {s.t}
+                        </div>
+                        <p className="text-slate-500 text-xs leading-relaxed">{s.d}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <button onClick={fillDemo}
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs transition-all active:scale-95">
+                      <Icon name="wand-sparkles" size={14} /> 先填入範例數據看看效果
+                    </button>
+                    <p className="text-[11px] text-slate-400">數據只存在你自己的瀏覽器裡，不會上傳到任何伺服器。</p>
+                  </div>
+                </div>
+
+                {/* 自動抓取：GBP API */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-8 space-y-5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="text-[11px] font-black text-indigo-700 tracking-widest bg-indigo-100 px-3 py-1 rounded-full uppercase">自動抓取</span>
+                    <span className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">GBP API</span>
+                  </div>
+                  <h2 className="text-xl font-extrabold text-slate-800">連結 Google 商家，數據自動填入</h2>
+                  <p className="text-slate-500 text-sm leading-relaxed">
+                    完成一次性設定後，每個月只要「連結 → 選商家 → 抓取」，本月與上月的曝光、互動、通話、導航、網站點擊、
+                    搜尋關鍵字和評論會全部自動填進下方表單，不用手抄。授權和數據都只留在你自己的瀏覽器。
+                    還沒設定或申請還沒核准的，直接往下用手動填寫，產出的報告一模一樣。
+                  </p>
+
+                  <SetupGuide />
+
+                  <label className="block">
+                    <span className="text-sm font-bold text-slate-700">你的 OAuth Client ID</span>
+                    <input type="text" value={clientId}
+                           onChange={(e) => setClientId(e.target.value)}
+                           placeholder="例：123456789-xxxx.apps.googleusercontent.com"
+                           className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-mono focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none transition" />
+                  </label>
+
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <button onClick={connectGoogle} disabled={!!fetchBusy}
+                            className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-indigo-100 transition-all active:scale-95">
+                      <Icon name="link" size={16} /> {token ? '重新連結 Google 商家帳號' : '連結 Google 商家帳號'}
+                    </button>
+                    {locations.length > 0 && (
+                      <button onClick={autoFetch} disabled={!!fetchBusy}
+                              className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-emerald-100 transition-all active:scale-95">
+                        <Icon name="download" size={16} /> 抓取 {monthLabel(form.month)} 數據
+                      </button>
+                    )}
+                  </div>
+
+                  {locations.length > 0 && (
+                    <label className="block">
+                      <span className="text-sm font-bold text-slate-700">選擇商家</span>
+                      <select value={selectedLoc} onChange={(e) => setSelectedLoc(e.target.value)}
+                              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none transition">
+                        {locations.map((l) => <option key={l.name} value={l.name}>{l.title}</option>)}
+                      </select>
+                    </label>
+                  )}
+
+                  {fetchBusy && (
+                    <p className="text-sm font-bold text-indigo-600 flex items-center gap-2">
+                      <Icon name="loader-circle" size={16} className="animate-spin" /> {fetchBusy}
+                    </p>
+                  )}
+                  {fetchError && (
+                    <p className="text-sm font-bold text-rose-600 flex items-start gap-2">
+                      <Icon name="circle-alert" size={16} className="mt-0.5 flex-shrink-0" /> {fetchError}
+                    </p>
+                  )}
+                  {fetchDone && (
+                    <p className="text-sm font-bold text-emerald-600 flex items-start gap-2">
+                      <Icon name="check" size={16} className="mt-0.5 flex-shrink-0" /> {fetchDone}
+                    </p>
+                  )}
+                </div>
+
+                {/* 表單：基本資料 */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-8 space-y-5">
+                  <h2 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest">
+                    <Icon name="store" size={18} className="text-indigo-500" /> 商家基本資料
+                  </h2>
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    <label className="block">
+                      <span className="text-sm font-bold text-slate-700">商家名稱</span>
+                      <input type="text" value={form.store} onChange={set('store')} placeholder="例：星際萌寵"
+                             className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none transition" />
+                    </label>
+                    <label className="block">
+                      <span className="text-sm font-bold text-slate-700">報告月份</span>
+                      <input type="month" value={form.month} onChange={set('month')}
+                             className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none transition" />
+                    </label>
+                  </div>
+                </div>
+
+                {/* 表單：本月成效 */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-8 space-y-5">
+                  <h2 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest">
+                    <Icon name="gauge" size={18} className="text-indigo-500" /> 本月成效數據
+                  </h2>
+                  <p className="text-slate-500 text-xs leading-relaxed -mt-2">
+                    數據位置：Google 商家後台 → 左側選單「成效」。只有「總曝光」必填，其他填得出來的就填。
+                  </p>
+                  <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
+                    {METRICS.map((m) => (
+                      <NumField key={m.key} label={m.label + (m.key === 'impressions' ? '（必填）' : '')} hint={m.hint}
+                                value={form[m.key]} onChange={set(m.key)} />
+                    ))}
+                  </div>
+
+                  {/* 上月數據 */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                    <button onClick={() => setShowPrev(!showPrev)}
+                            className="w-full flex items-center justify-between text-sm font-bold text-slate-700">
+                      <span className="flex items-center gap-2">
+                        <Icon name="history" size={16} className="text-indigo-500" />
+                        上月數據（用來計算成長率）
+                      </span>
+                      <Icon name={showPrev ? 'chevron-up' : 'chevron-down'} size={16} className="text-slate-400" />
+                    </button>
+                    {prevAuto ? (
+                      <p className="text-xs text-emerald-600 font-bold flex items-center gap-1.5">
+                        <Icon name="check" size={14} /> 已自動帶入你上次儲存的 {monthLabel(prevMonthStr(form.month))} 紀錄，不用重填。
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-400">第一次使用可手動填上月數字；之後每月產報告，系統會自動記住。</p>
+                    )}
+                    {showPrev && (
+                      <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4 pt-1">
+                        {METRICS.map((m) => (
+                          <NumField key={m.key} label={'上月' + m.label} value={prevForm[m.key]}
+                                    onChange={(v) => { setPrevForm((p) => ({ ...p, [m.key]: v })); setPrevAuto(false); }} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 表單：評論與關鍵字 */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-8 space-y-5">
+                  <h2 className="font-bold text-slate-700 flex items-center gap-2 text-sm uppercase tracking-widest">
+                    <Icon name="star" size={18} className="text-amber-500" /> 評論與關鍵字
+                  </h2>
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    <NumField label="本月新評論數" hint="商家後台「評論」頁，數本月新增的則數" value={form.newReviews} onChange={set('newReviews')} placeholder="例：21" />
+                    <NumField label="其中五星評論數" hint="本月新評論裡五星的則數" value={form.fiveStar} onChange={set('fiveStar')} placeholder="例：19" />
+                  </div>
+                  <label className="block">
+                    <span className="text-sm font-bold text-slate-700">熱門搜尋關鍵字</span>
+                    <span className="block text-xs text-slate-400 mt-0.5 leading-relaxed">
+                      成效頁「用來找到你商家的搜尋字詞」。一行一個，格式：關鍵字 空格 曝光次數（次數可省略），系統會自動排序取前 10 名。
+                    </span>
+                    <textarea value={form.keywords} onChange={set('keywords')} rows={6}
+                              placeholder={'例：\n貓咪主食罐 860\n寵物零食 655\n楠梓 寵物店 432'}
+                              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-mono focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none transition" />
+                  </label>
+                </div>
+
+                {/* 表單：AI 分析 */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-8 space-y-5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="text-[11px] font-black text-indigo-700 tracking-widest bg-indigo-100 px-3 py-1 rounded-full uppercase">加分題</span>
+                    <span className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">AI 顧問分析</span>
+                  </div>
+                  <h2 className="text-xl font-extrabold text-slate-800">讓報告從「數據呈現」升級成「顧問交付」</h2>
+                  <p className="text-slate-500 text-sm leading-relaxed">
+                    填好數據後，貼上你自己的 Gemini API Key（就是課程 STEP 3 在 Google AI Studio 申請的那把，只存在你的瀏覽器），
+                    按一下就自動產出「本月亮點／注意訊號／下月建議」填進報告最後一段。
+                  </p>
+                  <div className="grid sm:grid-cols-[1fr_auto] gap-3 items-end">
+                    <label className="block">
+                      <span className="text-sm font-bold text-slate-700">你的 Gemini API Key</span>
+                      <input type="password" value={geminiKey}
+                             onChange={(e) => setGeminiKey(e.target.value)}
+                             placeholder="AIza 開頭的那串金鑰"
+                             className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-mono focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none transition" />
+                    </label>
+                    <button onClick={generateAnalysis} disabled={aiBusy}
+                            className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-indigo-100 transition-all active:scale-95">
+                      {aiBusy ? <Icon name="loader-circle" size={16} className="animate-spin" /> : <Icon name="sparkles" size={16} />}
+                      {aiBusy ? '分析中…' : 'AI 自動產生分析'}
+                    </button>
+                  </div>
+                  {aiError && (
+                    <p className="text-sm font-bold text-rose-600 flex items-start gap-2">
+                      <Icon name="circle-alert" size={16} className="mt-0.5 flex-shrink-0" /> {aiError}
+                    </p>
+                  )}
+                  <label className="block">
+                    <span className="text-sm font-bold text-slate-700">分析內容（AI 填入後可自行修改）</span>
+                    <textarea value={form.analysis} onChange={set('analysis')} rows={6}
+                              placeholder="按上方「AI 自動產生分析」，或用下方按鈕複製提示詞手動貼給任何 AI 再貼回來"
+                              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none transition" />
+                  </label>
+                  <button onClick={copyPrompt}
+                          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-xs transition-all active:scale-95
+                            ${copied ? 'bg-green-500 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-600'}`}>
+                    {copied ? <Icon name="check" size={14} /> : <Icon name="copy" size={14} />}
+                    {copied ? '已複製，快去貼給 AI' : '備用：複製分析提示詞（手動貼給任何 AI）'}
+                  </button>
+                </div>
+
+                {/* 產生按鈕 */}
+                <div className="space-y-3">
+                  {error && (
+                    <p className="text-sm font-bold text-rose-600 flex items-center gap-2">
+                      <Icon name="circle-alert" size={16} /> {error}
+                    </p>
+                  )}
+                  <button onClick={generate}
+                          className="w-full inline-flex items-center justify-center gap-2 px-5 py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-base shadow-lg shadow-indigo-100 transition-all active:scale-95">
+                    <Icon name="chart-column" size={20} /> 產生報告
+                  </button>
+                </div>
+              </React.Fragment>
+            )}
+
+            {mode === 'report' && record && (
+              <React.Fragment>
+                {/* 報告工具列 */}
+                <div className="no-print flex flex-col sm:flex-row gap-3">
+                  <button onClick={() => setMode('edit')}
+                          className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 font-bold text-sm shadow-sm transition-all active:scale-95">
+                    <Icon name="arrow-left" size={16} /> 回到編輯
+                  </button>
+                  <button onClick={() => window.print()}
+                          className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-lg shadow-indigo-100 transition-all active:scale-95">
+                    <Icon name="printer" size={16} /> 下載 PDF（列印）
+                  </button>
+                </div>
+                <p className="no-print text-xs text-slate-400 text-center -mt-6">
+                  本月紀錄已自動儲存在這台裝置的瀏覽器裡，下個月產報告時會自動帶入計算成長率。
+                </p>
+
+                <Report record={record} history={history} />
+              </React.Fragment>
+            )}
+
+            {/* Footer / Social Links */}
+            <div className="no-print mt-16 pt-10 border-t border-slate-200/60 flex flex-col items-center space-y-10 pb-12">
+              <div className="flex flex-col items-center space-y-6">
+                <p className="text-sm font-bold text-slate-400 uppercase tracking-[0.2em]">Connect with Sean</p>
+                <div className="flex flex-wrap justify-center gap-4">
+                  <SocialLink href="https://www.instagram.com/c.ksean?igsh=MTVlbHV1a3QwY3duZQ%3D%3D&utm_source=qr" icon="instagram" label="Instagram" color="hover:text-pink-600 hover:bg-pink-50 hover:border-pink-200" />
+                  <SocialLink href="https://www.facebook.com/share/1DxJxYMQKX/?mibextid=wwXIfr" icon="facebook" label="Facebook" color="hover:text-blue-600 hover:bg-blue-50 hover:border-blue-200" />
+                  <SocialLink href="https://www.threads.com/@c.ksean?igshid=NTc4MTIwNjQ2YQ==" icon="at-sign" label="Threads" color="hover:text-black hover:bg-slate-100 hover:border-slate-300" />
+                  <SocialLink href="https://lin.ee/oDg90C1" icon="message-circle" label="LINE" color="hover:text-green-600 hover:bg-green-50 hover:border-green-200" />
+                </div>
+              </div>
+              <div className="text-center">
+                <p className="text-[10px] font-bold text-slate-300 uppercase tracking-widest">© 熊恩Sean • AI 實戰教學系列工具</p>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
