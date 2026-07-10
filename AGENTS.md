@@ -65,7 +65,8 @@ Sean 明確要求「學員自己申請 GBP API、自己填憑證」而不是 Sea
 - Client ID 與 Gemini Key 存 `localStorage`（key：`gmb-report-settings-v1`），只在學員自己瀏覽器
 - 手動填寫模式完整保留（API 還沒核准前的過渡、也是備援）
 - 錯誤訊息都翻成學員看得懂的中文（`explainGbpError`：401 重新連結、403 提示 API 未啟用/未核准/非管理員帳號）
-- **測試現狀**：OAuth 與 API 呼叫用 stub 模擬過整條管線（連結→列店→抓取→填表→環比正確），但**還沒用真實憑證跑過**——第一個學員（或 Sean 自己的商家）設定完成時要實測一次，特別注意舊版 v4 評論 API 是否還能啟用
+- **測試現狀**：OAuth 與 API 呼叫用 stub 模擬過整條管線（連結→列店→抓取→填表→環比正確），但**還沒用真實憑證跑完 OAuth**——Sean 2026-07-10 已在自己的 GCP 專案（starpet）實測到啟用 API 這一步
+- **舊版評論 API 已確認死亡（2026-07-10 實測）**：新專案在 API 程式庫搜不到、直達連結 `apis/library/mybusiness.googleapis.com` 也載入錯誤，無法啟用。所以評論兩格（新評論數、五星數）固定手動填；程式裡的 `fetchMonthReviews` 保留（失敗靜默略過，若 Google 恢復就自動生效），教學與卡片文案已改為「3 支 API＋評論手填」
 
 另外 2026-07-10 修了一個共用 `Icon` 元件的舊 bug：`window.lucide.icons` 的 key 是 PascalCase（如 `Eye`），原本用 kebab-case 查找導致所有 lucide 圖示從未渲染。兩個頁面的 `Icon` 元件都已改為轉 PascalCase 後查找。
 
