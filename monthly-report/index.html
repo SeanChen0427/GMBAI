@@ -285,12 +285,12 @@
         },
         {
           t: '啟用 3 支 API',
-          d: '在「API 和服務 → 程式庫」搜尋並逐一啟用：Business Profile Performance API、My Business Account Management API、My Business Business Information API。（Google 已停用舊版評論 API，所以「本月新評論數、五星數」這兩格要自己看商家後台的評論頁填，其他數據都會自動抓。）',
+          d: '在「API 和服務 → 程式庫」搜尋並逐一啟用：Business Profile Performance API、My Business Account Management API、My Business Business Information API。（負責評論的第 4 支「Google My Business API」Google 刻意藏起來，要等下一步的存取申請核准後才搜得到，先跳過。）',
           href: 'https://console.cloud.google.com/apis/library', label: '開啟 API 程式庫'
         },
         {
           t: '申請商家 API 存取權（唯一要等的一步）',
-          d: '照 Google 官方說明頁的指示提交「存取要求表單」，要填你的 Cloud 專案編號與商家資訊。Google 審核通過會寄 email 通知，通常數天到兩週。還沒核准前，先用下面的手動填寫模式。',
+          d: '照 Google 官方說明頁的指示提交「存取要求表單」，要填你的 Cloud 專案編號與商家資訊。Google 審核通過會寄 email 通知，通常數天到兩週。核准後記得回到 API 程式庫再搜尋「Google My Business API」並啟用（這支負責評論，核准前是隱藏的）；若啟用頁載入失敗，點 Console 右上角的 Cloud Shell 圖示，貼上指令 gcloud services enable mybusiness.googleapis.com 執行即可。還沒核准前，先用下面的手動填寫模式。',
           href: 'https://developers.google.com/my-business/content/prereqs', label: '開啟官方申請說明'
         },
         {
@@ -866,9 +866,10 @@ ${lines}${nr !== null ? `\n- 本月新評論：${fmt(nr)} 則${fs !== null ? `�
                   </div>
                   <h2 className="text-xl font-extrabold text-slate-800">連結 Google 商家，數據自動填入</h2>
                   <p className="text-slate-500 text-sm leading-relaxed">
-                    完成一次性設定後，每個月只要「連結 → 選商家 → 抓取」，本月與上月的曝光、互動、通話、導航、網站點擊
-                    和搜尋關鍵字會自動填進下方表單，不用手抄（只有評論兩格要自己看後台填，Google 已停用評論 API）。
-                    授權和數據都只留在你自己的瀏覽器。還沒設定或申請還沒核准的，直接往下用手動填寫，產出的報告一模一樣。
+                    完成一次性設定後，每個月只要「連結 → 選商家 → 抓取」，本月與上月的曝光、互動、通話、導航、網站點擊、
+                    搜尋關鍵字和評論會全部自動填進下方表單，不用手抄（評論那支 API 要等存取申請核准後才能啟用，見教學步驟 3；
+                    還沒啟用前評論兩格先手動填）。授權和數據都只留在你自己的瀏覽器。
+                    還沒設定或申請還沒核准的，直接往下用手動填寫，產出的報告一模一樣。
                   </p>
 
                   <SetupGuide />

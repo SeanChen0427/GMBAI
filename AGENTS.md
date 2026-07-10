@@ -66,7 +66,7 @@ Sean 明確要求「學員自己申請 GBP API、自己填憑證」而不是 Sea
 - 手動填寫模式完整保留（API 還沒核准前的過渡、也是備援）
 - 錯誤訊息都翻成學員看得懂的中文（`explainGbpError`：401 重新連結、403 提示 API 未啟用/未核准/非管理員帳號）
 - **測試現狀**：OAuth 與 API 呼叫用 stub 模擬過整條管線（連結→列店→抓取→填表→環比正確），但**還沒用真實憑證跑完 OAuth**——Sean 2026-07-10 已在自己的 GCP 專案（starpet）實測到啟用 API 這一步
-- **舊版評論 API 已確認死亡（2026-07-10 實測）**：新專案在 API 程式庫搜不到、直達連結 `apis/library/mybusiness.googleapis.com` 也載入錯誤，無法啟用。所以評論兩格（新評論數、五星數）固定手動填；程式裡的 `fetchMonthReviews` 保留（失敗靜默略過，若 Google 恢復就自動生效），教學與卡片文案已改為「3 支 API＋評論手填」
+- **舊版評論 API 的真相（2026-07-10 爬文查證）**：一開始以為它死了（新專案搜不到、直達連結載入錯誤），後來查官方 basic-setup 文件確認是**刻意隱藏**——「Google My Business API 只對已提交並通過存取權申請的使用者顯示」。評論功能仍在 `mybusiness.googleapis.com/v4`（官方 review-data 文件 2025-08 更新、無除役公告），`fetchMonthReviews` 的端點寫法正確不用改。教學步驟 3 已加註：核准後回程式庫再搜尋啟用；Console UI 啟用頁有已知的載入失敗 bug，備案是 Cloud Shell 跑 `gcloud services enable mybusiness.googleapis.com`
 
 另外 2026-07-10 修了一個共用 `Icon` 元件的舊 bug：`window.lucide.icons` 的 key 是 PascalCase（如 `Eye`），原本用 kebab-case 查找導致所有 lucide 圖示從未渲染。兩個頁面的 `Icon` 元件都已改為轉 PascalCase 後查找。
 
