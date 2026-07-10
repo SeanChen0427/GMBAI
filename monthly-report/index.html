@@ -276,7 +276,27 @@
     // ===== GBP API 申請教學（一次性設定） =====
     function SetupGuide() {
       const [open, setOpen] = useState(false);
+      const [copiedIdx, setCopiedIdx] = useState(null);
       const origin = window.location.origin;
+
+      const copyStepText = (idx, text) => {
+        const done = () => { setCopiedIdx(idx); setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 2000); };
+        const fallbackCopy = () => {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus(); ta.select();
+          try { document.execCommand('copy'); done(); }
+          catch (e) { alert('複製失敗，請手動選取複製。'); }
+          document.body.removeChild(ta);
+        };
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(text).then(done).catch(fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+      };
       const steps = [
         {
           t: '建立 Google Cloud 專案',
@@ -290,8 +310,21 @@
         },
         {
           t: '申請商家 API 存取權（唯一要等的一步）',
-          d: '照 Google 官方說明頁的指示提交「存取要求表單」，要填你的 Cloud 專案編號與商家資訊。Google 審核通過會寄 email 通知，通常數天到兩週。核准後記得回到 API 程式庫再搜尋「Google My Business API」並啟用（這支負責評論，核准前是隱藏的）；若啟用頁載入失敗，點 Console 右上角的 Cloud Shell 圖示，貼上指令 gcloud services enable mybusiness.googleapis.com 執行即可。還沒核准前，先用下面的手動填寫模式。',
-          href: 'https://developers.google.com/my-business/content/prereqs', label: '開啟官方申請說明'
+          d: [
+            '送出前先自查三件事：商家檔案已驗證且活躍滿 60 天、檔案上有掛網站連結、申請帳號是該商家的擁有者或管理員（過件關鍵）。',
+            '表單不支援中文介面，用下方「開啟申請表單（英文版）」連結進入。下拉選單選「Application for Basic API Access」，Email 填商家管理員帳號，再填 Cloud 專案 ID 與專案編號（都在 Console 首頁的「專案資訊」卡片）。',
+            '申請理由照下方「複製申請範本」貼上，把括號裡的店名地點改成自己的。要訣：寫明是自己店的內部月報自用、點名要用的 API，不要寫成要做服務很多客戶的系統。',
+            '送出後 Google 會用 email 通知審核結果，通常數天到兩週。注意：若收到「Welcome to your Google Developer Profile」那是例行歡迎信，不是核准信；核准信主旨會提到 API access request 的結果。',
+            '核准後回到 API 程式庫再搜尋「Google My Business API」並啟用（這支負責評論，核准前是隱藏的）；若啟用頁載入失敗，點 Console 右上角的 Cloud Shell 圖示，貼上指令 gcloud services enable mybusiness.googleapis.com 執行即可。還沒核准前，先用下面的手動填寫模式。'
+          ],
+          href: 'https://support.google.com/business/contact/api_default?hl=en', label: '開啟申請表單（英文版）',
+          href2: 'https://developers.google.com/my-business/content/prereqs', label2: '官方申請說明',
+          copy: `How did you hear about this API access form?
+Through the official Google Business Profile API documentation (developers.google.com/my-business/content/prereqs), which directs developers to this form to request Basic API Access.
+
+What is the primary reason for seeking access?
+We manage the verified Google Business Profile of our own retail store ([換成你的店，例如 a pet supplies shop in Kaohsiung, Taiwan]). We need read-only API access to build an internal monthly performance report: fetching profile impressions, interactions, and search keywords via the Business Profile Performance API, and reading customer reviews via the reviews endpoint. The data is used solely for our own store's monthly reporting. It will not be resold or offered as a multi-tenant service.`,
+          copyLabel: '複製申請範本（兩題英文回答）'
         },
         {
           t: '設定 OAuth 同意畫面',
@@ -325,8 +358,10 @@
                     <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">{i + 1}</span>
                     {s.t}
                   </div>
-                  <p className="text-slate-500 text-xs leading-relaxed break-all">{s.d}</p>
-                  <div className="flex flex-wrap gap-4">
+                  {Array.isArray(s.d)
+                    ? s.d.map((line, j) => <p key={j} className="text-slate-500 text-xs leading-relaxed break-all">{line}</p>)
+                    : <p className="text-slate-500 text-xs leading-relaxed break-all">{s.d}</p>}
+                  <div className="flex flex-wrap items-center gap-4">
                     {s.href && (
                       <a href={s.href} target="_blank" rel="noopener noreferrer"
                          className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800">
@@ -338,6 +373,14 @@
                          className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-indigo-800">
                         <Icon name="arrow-up-right" size={12} /> {s.label2}
                       </a>
+                    )}
+                    {s.copy && (
+                      <button onClick={() => copyStepText(i, s.copy)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all active:scale-95
+                                ${copiedIdx === i ? 'bg-green-500 text-white' : 'bg-indigo-600 hover:bg-indigo-700 text-white'}`}>
+                        {copiedIdx === i ? <Icon name="check" size={12} /> : <Icon name="copy" size={12} />}
+                        {copiedIdx === i ? '已複製' : s.copyLabel}
+                      </button>
                     )}
                   </div>
                 </div>
